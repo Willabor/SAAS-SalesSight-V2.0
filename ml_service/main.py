@@ -15,6 +15,7 @@ from utils.prepack_data import (
     get_vendor_prepacks_by_color,
     get_style_inventory_needs_by_color,
     get_style_inventory_needs_with_financials,
+    get_store_level_inventory_needs,
     get_vendor_by_style,
     check_vendor_uses_prepacks,
     get_styles_needing_restock,
@@ -135,24 +136,24 @@ async def startup_event():
     # Load transfer prediction model
     try:
         transfer_model = TransferPredictor.load_latest()
-        print("✓ Transfer model loaded successfully")
+        print("[OK] Transfer model loaded successfully")
         print(f"  Version: {transfer_model.model_version}")
     except FileNotFoundError:
-        print("⚠ No trained transfer model found. Train using /api/ml/train endpoint")
+        print("[WARN] No trained transfer model found. Train using /api/ml/train endpoint")
         transfer_model = None
     except Exception as e:
-        print(f"✗ Error loading transfer model: {e}")
+        print(f"[ERROR] Error loading transfer model: {e}")
 
     # Load segmentation model
     try:
         segmentation_model = SegmentationPredictor.load_latest()
-        print("✓ Segmentation model loaded successfully")
+        print("[OK] Segmentation model loaded successfully")
         print(f"  Version: {segmentation_model.model_version}")
     except FileNotFoundError:
-        print("⚠ No trained segmentation model found. Train using /api/ml/train-segmentation endpoint")
+        print("[WARN] No trained segmentation model found. Train using /api/ml/train-segmentation endpoint")
         segmentation_model = None
     except Exception as e:
-        print(f"✗ Error loading segmentation model: {e}")
+        print(f"[ERROR] Error loading segmentation model: {e}")
         import traceback
         traceback.print_exc()
         transfer_model = None
@@ -905,6 +906,59 @@ async def get_prepack_batch_recommendations(limit: int = 20):
 
                 if solution['total_boxes'] > 0:
                     # print(f"  ✓ Adding {style_number} to recommendations")
+
+                    # Generate warehouse distribution plan
+                    distribution_plan = None
+                    try:
+                        # Get store-level inventory needs for distribution planning
+                        store_needs = get_store_level_inventory_needs(style_number, target_days_supply=90)
+
+                        if store_needs:
+                            # Create a combined solution object from color solutions
+                            # We need to aggregate received_quantities across all colors
+                            all_received_quantities = {}
+                            for color, color_solution in solution.get('by_color', {}).items():
+                                for key, qty in color_solution.received_quantities.items():
+                                    all_received_quantities[key] = all_received_quantities.get(key, 0) + qty
+
+                            # Create a pseudo-solution object for distribution planning
+                            from models.profit_based_optimizer import PrepackSolution, ProfitAnalysis, ProfitabilityTier
+                            combined_solution = PrepackSolution(
+                                prepack_combinations={},
+                                total_boxes=solution['total_boxes'],
+                                total_pieces=solution['total_pieces'],
+                                total_cost=solution['total_cost'],
+                                received_quantities=all_received_quantities,
+                                profit_analysis=ProfitAnalysis(
+                                    expected_revenue=0, prepack_cost=0, holding_cost=0,
+                                    opportunity_cost=0, net_profit=0, roi_pct=0,
+                                    profitability_tier=ProfitabilityTier.GOOD,
+                                    units_to_sell=0, excess_units=0, shortage_units=0,
+                                    holding_days=0, shortage_value=0
+                                ),
+                                do_nothing_profit=0,
+                                recommendation_strength="",
+                                recommendation_text=""
+                            )
+
+                            # Generate distribution plan
+                            dist_plan = profit_optimizer.generate_warehouse_distribution_plan(
+                                solution=combined_solution,
+                                store_needs=store_needs,
+                                warehouse_reserve_pct=0.30
+                            )
+
+                            # Convert to JSON-serializable format
+                            distribution_plan = {}
+                            for store_code, allocations in dist_plan.items():
+                                distribution_plan[store_code] = {
+                                    f"{size}W X {inseam}L" if inseam else size: qty
+                                    for (size, inseam), qty in allocations.items()
+                                }
+                    except Exception as dist_error:
+                        print(f"Warning: Could not generate distribution plan for {style_number}: {dist_error}")
+                        distribution_plan = None
+
                     # Build color breakdown from optimizer solution
                     color_breakdown = []
                     for color, color_solution in solution.get('by_color', {}).items():
@@ -950,7 +1004,9 @@ async def get_prepack_batch_recommendations(limit: int = 20):
                             'colors_optimized': len(solution.get('by_color', {})),
                             'algorithm': 'profit_based_optimization',
                             'profit_maximizing': True
-                        }
+                        },
+                        # WAREHOUSE DISTRIBUTION PLAN
+                        'distribution_plan': distribution_plan
                     })
 
             except Exception as e:

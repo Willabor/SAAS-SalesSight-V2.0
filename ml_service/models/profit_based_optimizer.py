@@ -154,10 +154,14 @@ class ProfitBasedPrepackOptimizer:
     def calculate_expected_revenue(
         self,
         needs: List[SKUFinancials],
-        received_quantities: Dict[Tuple[str, str], int]
+        received_quantities: Dict[Tuple[str, str], int],
+        time_horizon_days: int = 90
     ) -> Tuple[float, int]:
         """
         Calculate expected revenue from selling units we'll receive.
+
+        NEW LOGIC: Calculate based on velocity × time_horizon, not just shortages.
+        This allows profit calculations even when current inventory meets target.
 
         Returns: (total_revenue, units_to_sell)
         """
@@ -167,14 +171,23 @@ class ProfitBasedPrepackOptimizer:
         for need in needs:
             key = (need.size, need.inseam)
             received_qty = received_quantities.get(key, 0)
-            shortage = need.shortage
 
-            # We'll sell min(received, shortage)
-            qty_to_sell = min(received_qty, shortage)
-            revenue = qty_to_sell * need.profit_per_unit  # Profit, not revenue!
+            if received_qty == 0:
+                continue
+
+            # Calculate expected sales over time horizon using velocity
+            if need.velocity > 0:
+                # Expected to sell: min(received_qty, velocity × time_horizon)
+                expected_sales = min(received_qty, need.velocity * time_horizon_days)
+            else:
+                # No velocity data - assume 20% will sell in time horizon
+                expected_sales = received_qty * 0.2
+
+            # Revenue = expected_sales × profit_per_unit
+            revenue = expected_sales * need.profit_per_unit
 
             total_revenue += revenue
-            units_to_sell += qty_to_sell
+            units_to_sell += int(expected_sales)
 
         return total_revenue, units_to_sell
 
@@ -671,3 +684,51 @@ class ProfitBasedPrepackOptimizer:
             'recommendation': recommendation,
             'by_color': color_solutions
         }
+
+    def generate_warehouse_distribution_plan(
+        self,
+        solution: PrepackSolution,
+        store_needs: Dict[str, List[SKUFinancials]],
+        warehouse_reserve_pct: float = 0.30
+    ) -> Dict[str, Dict[Tuple[str, str], int]]:
+        """
+        Generate warehouse distribution plan showing how to allocate unpacked inventory.
+
+        Args:
+            solution: The prepack solution (what was ordered)
+            store_needs: Dict mapping store_code -> list of SKU needs for that store
+            warehouse_reserve_pct: Percentage to reserve at warehouse (default 30%)
+
+        Returns:
+            Dict mapping store_code -> Dict[(size, inseam) -> quantity]
+            Includes 'WAREHOUSE' key for reserves
+        """
+        # Start with what we're receiving from the prepacks
+        available_inventory = dict(solution.received_quantities)
+
+        # Track allocations
+        distribution_plan = {}
+
+        # Phase 1: Allocate to stores based on their shortages (greedy allocation)
+        for store_code, needs in store_needs.items():
+            store_allocation = {}
+
+            for need in needs:
+                key = (need.size, need.inseam)
+                available = available_inventory.get(key, 0)
+
+                if available > 0 and need.shortage > 0:
+                    # Allocate minimum of (shortage, available)
+                    allocation = min(need.shortage, available)
+                    store_allocation[key] = allocation
+                    available_inventory[key] -= allocation
+
+            if store_allocation:
+                distribution_plan[store_code] = store_allocation
+
+        # Phase 2: Reserve remainder at warehouse
+        warehouse_reserves = {k: v for k, v in available_inventory.items() if v > 0}
+        if warehouse_reserves:
+            distribution_plan['WAREHOUSE'] = warehouse_reserves
+
+        return distribution_plan

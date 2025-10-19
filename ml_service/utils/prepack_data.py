@@ -407,6 +407,196 @@ def get_available_colors_for_style(style_number: str, vendor_name: str) -> List[
         return []
 
 
+def get_store_level_inventory_needs(
+    style_number: str,
+    target_days_supply: int = 90
+) -> Dict[str, List[SKUFinancials]]:
+    """
+    Get inventory needs PER STORE for warehouse distribution planning.
+
+    Returns store-level breakdown showing each store's individual inventory and shortages.
+
+    Args:
+        style_number: Style number to analyze
+        target_days_supply: Desired days of supply (default 90)
+
+    Returns:
+        Dict mapping store_code (GM, HM, NM, LM) -> list of SKUFinancials objects
+        Each SKUFinancials object has current_qty for THAT STORE only
+    """
+    query = """
+    WITH store_inventory AS (
+        -- Get inventory per store (unpivoted)
+        SELECT
+            il.item_number,
+            il.style_number,
+            il.size,
+            il.attribute as color_attribute,
+            CASE
+                WHEN il.attribute IS NULL THEN 'Unknown'
+                WHEN il.attribute ~ '^Color:' THEN TRIM(SUBSTRING(il.attribute FROM 'Color:\\s*(.+)'))
+                ELSE TRIM(il.attribute)
+            END as color,
+            'GM' as store_code,
+            COALESCE(il.gm_qty, 0) as store_qty
+        FROM item_list il
+        WHERE il.style_number = %s AND COALESCE(il.gm_qty, 0) > 0
+
+        UNION ALL
+
+        SELECT
+            il.item_number,
+            il.style_number,
+            il.size,
+            il.attribute as color_attribute,
+            CASE
+                WHEN il.attribute IS NULL THEN 'Unknown'
+                WHEN il.attribute ~ '^Color:' THEN TRIM(SUBSTRING(il.attribute FROM 'Color:\\s*(.+)'))
+                ELSE TRIM(il.attribute)
+            END as color,
+            'HM' as store_code,
+            COALESCE(il.hm_qty, 0) as store_qty
+        FROM item_list il
+        WHERE il.style_number = %s AND COALESCE(il.hm_qty, 0) > 0
+
+        UNION ALL
+
+        SELECT
+            il.item_number,
+            il.style_number,
+            il.size,
+            il.attribute as color_attribute,
+            CASE
+                WHEN il.attribute IS NULL THEN 'Unknown'
+                WHEN il.attribute ~ '^Color:' THEN TRIM(SUBSTRING(il.attribute FROM 'Color:\\s*(.+)'))
+                ELSE TRIM(il.attribute)
+            END as color,
+            'NM' as store_code,
+            COALESCE(il.nm_qty, 0) as store_qty
+        FROM item_list il
+        WHERE il.style_number = %s AND COALESCE(il.nm_qty, 0) > 0
+
+        UNION ALL
+
+        SELECT
+            il.item_number,
+            il.style_number,
+            il.size,
+            il.attribute as color_attribute,
+            CASE
+                WHEN il.attribute IS NULL THEN 'Unknown'
+                WHEN il.attribute ~ '^Color:' THEN TRIM(SUBSTRING(il.attribute FROM 'Color:\\s*(.+)'))
+                ELSE TRIM(il.attribute)
+            END as color,
+            'LM' as store_code,
+            COALESCE(il.lm_qty, 0) as store_qty
+        FROM item_list il
+        WHERE il.style_number = %s AND COALESCE(il.lm_qty, 0) > 0
+    ),
+    store_sales AS (
+        -- Get sales velocity per store (approximated from total sales proportionally)
+        SELECT
+            si.item_number,
+            si.store_code,
+            -- Approximate per-store velocity based on store's share of inventory
+            COALESCE(
+                (COUNT(st.id)::numeric / 90.0) *
+                (si.store_qty::numeric / NULLIF(total_inv.total_qty, 0)),
+                0
+            ) as velocity_per_day
+        FROM store_inventory si
+        LEFT JOIN (
+            SELECT
+                item_number,
+                SUM(store_qty) as total_qty
+            FROM store_inventory
+            GROUP BY item_number
+        ) total_inv ON si.item_number = total_inv.item_number
+        LEFT JOIN sales_transactions st ON st.sku = si.item_number
+            AND st.date >= CURRENT_DATE - INTERVAL '90 days'
+        GROUP BY si.item_number, si.store_code, si.store_qty, total_inv.total_qty
+    )
+    SELECT
+        si.item_number as sku,
+        si.size,
+        si.color,
+        si.store_code,
+        si.store_qty as current_qty,
+        COALESCE(ss.velocity_per_day, 0) as velocity,
+        sfd.avg_selling_price,
+        sfd.unit_cost,
+        sfd.profit_per_unit,
+        sfd.margin_pct
+    FROM store_inventory si
+    LEFT JOIN store_sales ss ON si.item_number = ss.item_number
+        AND si.store_code = ss.store_code
+    LEFT JOIN sku_financial_data sfd ON sfd.sku = si.item_number
+    WHERE sfd.sku IS NOT NULL
+    ORDER BY si.store_code, si.color, COALESCE(ss.velocity_per_day, 0) DESC
+    """
+
+    try:
+        # Pass style_number 4 times for the 4 UNION queries
+        df = db.execute_query(query, (style_number, style_number, style_number, style_number))
+
+        # Group by store_code
+        needs_by_store = {}
+
+        for _, row in df.iterrows():
+            store_code = row['store_code']
+            color = row['color'] or 'Unknown'
+            current_qty = int(row['current_qty'])
+            velocity = float(row['velocity'])
+
+            # Calculate target and shortage for THIS STORE
+            if velocity > 0:
+                target_qty = max(int(velocity * target_days_supply), 1)
+                days_supply = current_qty / velocity
+            else:
+                target_qty = max(1, current_qty)
+                days_supply = 9999.0
+
+            # Parse size
+            size_parts = str(row['size']).split('X')
+            size = size_parts[0].strip() if size_parts else str(row['size'])
+            inseam = size_parts[1].strip() if len(size_parts) > 1 else ''
+
+            # Financial metrics
+            selling_price = float(row['avg_selling_price'] or 0)
+            unit_cost = float(row['unit_cost'] or 0)
+            profit_per_unit = float(row['profit_per_unit'] or 0)
+            margin_pct = float(row['margin_pct'] or 0)
+
+            financial = SKUFinancials(
+                sku=row['sku'],
+                size=size,
+                inseam=inseam,
+                color=color,
+                current_qty=current_qty,
+                velocity=velocity,
+                target_qty=target_qty,
+                days_supply=days_supply,
+                selling_price=selling_price,
+                unit_cost=unit_cost,
+                profit_per_unit=profit_per_unit,
+                margin_pct=margin_pct
+            )
+            # Note: shortage is calculated as a @property on SKUFinancials
+
+            if store_code not in needs_by_store:
+                needs_by_store[store_code] = []
+
+            needs_by_store[store_code].append(financial)
+
+        return needs_by_store
+
+    except Exception as e:
+        print(f"Error fetching store-level needs for {style_number}: {e}")
+        import traceback
+        traceback.print_exc()
+        return {}
+
+
 def get_style_inventory_needs_with_financials(
     style_number: str,
     target_days_supply: int = 90

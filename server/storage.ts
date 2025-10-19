@@ -4267,6 +4267,90 @@ export class DatabaseStorage implements IStorage {
   }
 
   /**
+   * Get profit analysis trends (historical data by date)
+   */
+  async getProfitAnalysisTrends() {
+    const result = await db
+      .select({
+        analysis_date: skuProfitAnalysis.analysisDate,
+        total_opportunity: sql<string>`SUM(${skuProfitAnalysis.profitOpportunity})`,
+        avg_roi: sql<string>`AVG(${skuProfitAnalysis.predictedRoi})`,
+        sku_count: sql<number>`COUNT(*)`,
+        critical_count: sql<number>`COUNT(CASE WHEN ${skuProfitAnalysis.urgencyLevel} = 'CRITICAL' THEN 1 END)`,
+      })
+      .from(skuProfitAnalysis)
+      .groupBy(skuProfitAnalysis.analysisDate)
+      .orderBy(desc(skuProfitAnalysis.analysisDate))
+      .limit(30);
+
+    return result.map(row => ({
+      analysis_date: row.analysis_date,
+      total_opportunity: parseFloat(row.total_opportunity) || 0,
+      avg_roi: parseFloat(row.avg_roi) || 0,
+      sku_count: row.sku_count || 0,
+      critical_count: row.critical_count || 0,
+    }));
+  }
+
+  /**
+   * Get profit analysis grouped by vendor
+   */
+  async getProfitAnalysisByVendor() {
+    const result = await db
+      .select({
+        vendor_name: skuProfitAnalysis.vendorName,
+        total_opportunity: sql<string>`SUM(${skuProfitAnalysis.profitOpportunity})`,
+        avg_roi: sql<string>`AVG(${skuProfitAnalysis.predictedRoi})`,
+        sku_count: sql<number>`COUNT(*)`,
+        critical_skus: sql<number>`COUNT(CASE WHEN ${skuProfitAnalysis.urgencyLevel} = 'CRITICAL' THEN 1 END)`,
+        avg_margin: sql<string>`AVG(${skuProfitAnalysis.marginPct})`,
+      })
+      .from(skuProfitAnalysis)
+      .where(eq(skuProfitAnalysis.isCurrent, true))
+      .groupBy(skuProfitAnalysis.vendorName)
+      .orderBy(desc(sql`SUM(${skuProfitAnalysis.profitOpportunity})`))
+      .limit(20);
+
+    return result.map(row => ({
+      vendor_name: row.vendor_name || 'Unknown',
+      total_opportunity: parseFloat(row.total_opportunity) || 0,
+      avg_roi: parseFloat(row.avg_roi) || 0,
+      sku_count: row.sku_count || 0,
+      critical_skus: row.critical_skus || 0,
+      avg_margin: parseFloat(row.avg_margin) || 0,
+    }));
+  }
+
+  /**
+   * Get profit analysis grouped by color
+   */
+  async getProfitAnalysisByColor() {
+    const result = await db
+      .select({
+        color: skuProfitAnalysis.color,
+        total_opportunity: sql<string>`SUM(${skuProfitAnalysis.profitOpportunity})`,
+        avg_roi: sql<string>`AVG(${skuProfitAnalysis.predictedRoi})`,
+        sku_count: sql<number>`COUNT(*)`,
+        critical_skus: sql<number>`COUNT(CASE WHEN ${skuProfitAnalysis.urgencyLevel} = 'CRITICAL' THEN 1 END)`,
+        avg_velocity: sql<string>`AVG(${skuProfitAnalysis.velocity30d})`,
+      })
+      .from(skuProfitAnalysis)
+      .where(eq(skuProfitAnalysis.isCurrent, true))
+      .groupBy(skuProfitAnalysis.color)
+      .orderBy(desc(sql`SUM(${skuProfitAnalysis.profitOpportunity})`))
+      .limit(20);
+
+    return result.map(row => ({
+      color: row.color || 'Unknown',
+      total_opportunity: parseFloat(row.total_opportunity) || 0,
+      avg_roi: parseFloat(row.avg_roi) || 0,
+      sku_count: row.sku_count || 0,
+      critical_skus: row.critical_skus || 0,
+      avg_velocity: parseFloat(row.avg_velocity) || 0,
+    }));
+  }
+
+  /**
    * Recalculate profit analysis for all SKUs
    * This is a background job that updates the sku_profit_analysis table
    */
@@ -4302,6 +4386,11 @@ export class DatabaseStorage implements IStorage {
 
       const today = new Date().toISOString().split('T')[0];
 
+      // Delete any existing records for today's date to avoid duplicate key errors
+      await db
+        .delete(skuProfitAnalysis)
+        .where(eq(skuProfitAnalysis.analysisDate, today));
+
       // Process SKUs in batches
       const batchSize = 50;
       for (let i = 0; i < allSkus.length; i += batchSize) {
@@ -4309,30 +4398,78 @@ export class DatabaseStorage implements IStorage {
 
         // Calculate profit opportunities for each SKU in batch
         const analysisRecords = batch.map((sku) => {
-          // Calculate shortage (if days of supply < 30, we have a shortage)
+          // Calculate shortage (if days of supply < 90, we have a shortage)
           const targetDaysSupply = 90;
           const velocity = parseFloat(sku.velocity90d?.toString() || '0');
           const currentInventory = sku.currentInventory || 0;
           const targetQty = Math.ceil(velocity * targetDaysSupply);
           const shortageUnits = Math.max(0, targetQty - currentInventory);
 
+          // Financial metrics
           const profitPerUnit = parseFloat(sku.profitPerUnit?.toString() || '0');
+          const avgSellingPrice = parseFloat(sku.avgSellingPrice?.toString() || '0');
+          const unitCost = parseFloat(sku.unitCost?.toString() || '0');
+          const marginPct = parseFloat(sku.marginPct?.toString() || '0');
+
+          // Profit opportunity = potential profit from selling shortage units
           const profitOpportunity = shortageUnits * profitPerUnit;
 
-          // Determine urgency level
+          // Investment cost = what it costs to buy the shortage units
+          const investmentCost = shortageUnits * unitCost;
+
+          // Predicted revenue = expected revenue from selling shortage units
+          const predictedRevenue = shortageUnits * avgSellingPrice;
+
+          // Holding cost estimation (annual carrying cost ~25% of inventory value, prorated for 90 days)
+          const annualHoldingCostRate = 0.25;
+          const holdingDays = 90;
+          const predictedHoldingCost = investmentCost * annualHoldingCostRate * (holdingDays / 365);
+
+          // Opportunity cost = lost profit from shortage (if we could sell but don't have inventory)
+          const predictedOpportunityCost = profitOpportunity;
+
+          // Net profit = revenue - costs
+          // Assumes 85% sell-through rate on restocked inventory
+          const sellThroughRate = 0.85;
+          const predictedNetProfit = (profitOpportunity * sellThroughRate) - predictedHoldingCost;
+
+          // ROI = (net_profit / investment_cost) * 100
+          const predictedRoi = investmentCost > 0 ? (predictedNetProfit / investmentCost) * 100 : 0;
+
+          // Profitability tier based on ROI percentage (more realistic than absolute dollars)
+          let profitabilityTier = 'UNPROFITABLE';
+          if (predictedRoi >= 50) {
+            profitabilityTier = 'EXCELLENT';   // 50%+ ROI
+          } else if (predictedRoi >= 25) {
+            profitabilityTier = 'GOOD';         // 25-49% ROI
+          } else if (predictedRoi >= 10) {
+            profitabilityTier = 'MARGINAL';     // 10-24% ROI
+          } else if (predictedRoi > 0) {
+            profitabilityTier = 'LOW';          // 0-9% ROI
+          }
+          // else stays UNPROFITABLE (negative ROI)
+
+          // Determine urgency level based on days of supply
           const daysOfSupply = parseFloat(sku.daysOfSupply?.toString() || '999');
           let urgencyLevel = 'HEALTHY';
           if (daysOfSupply < 14 && velocity > 0.1) {
-            urgencyLevel = 'CRITICAL';
+            urgencyLevel = 'CRITICAL';  // Less than 2 weeks and actively selling
           } else if (daysOfSupply < 30) {
-            urgencyLevel = 'LOW';
+            urgencyLevel = 'LOW';       // Less than 1 month
           } else if (daysOfSupply < 60) {
-            urgencyLevel = 'MONITOR';
+            urgencyLevel = 'MONITOR';   // 1-2 months
           } else if (daysOfSupply < 90) {
-            urgencyLevel = 'GOOD';
+            urgencyLevel = 'GOOD';      // 2-3 months
           }
+          // else stays HEALTHY (90+ days)
 
           const daysUntilStockout = velocity > 0 ? Math.floor(currentInventory / velocity) : 999;
+
+          // Lost revenue per day = what we lose each day we're out of stock
+          const lostRevenuePerDay = velocity * avgSellingPrice;
+
+          // Cumulative opportunity over 30 days
+          const cumulativeOpportunity = velocity * profitPerUnit * 30;
 
           // Only count as opportunity if shortage > 0 and urgency is not HEALTHY
           if (shortageUnits > 0 && urgencyLevel !== 'HEALTHY') {
@@ -4353,28 +4490,28 @@ export class DatabaseStorage implements IStorage {
             velocity30d: sku.velocity30d,
             velocity90d: sku.velocity90d,
             velocity365d: sku.velocity365d,
-            velocityTrend: 'STABLE',
+            velocityTrend: 'STABLE', // TODO: Calculate actual trend
             sellingPrice: sku.avgSellingPrice,
             unitCost: sku.unitCost,
             profitPerUnit: sku.profitPerUnit,
             marginPct: sku.marginPct,
             shortageUnits: shortageUnits,
-            profitOpportunity: profitOpportunity.toString(),
-            lostRevenuePerDay: (velocity * profitPerUnit).toString(),
-            cumulativeOpportunity: (velocity * profitPerUnit * 30).toString(),
+            profitOpportunity: profitOpportunity.toFixed(2),
+            lostRevenuePerDay: lostRevenuePerDay.toFixed(2),
+            cumulativeOpportunity: cumulativeOpportunity.toFixed(2),
             recommendedAction: shortageUnits > 0 ? 'ORDER' : 'MONITOR',
             recommendedBoxes: null,
             recommendedPrepackName: null,
             recommendedColor: sku.color || 'N/A',
-            predictedNetProfit: (profitOpportunity * 0.7).toString(), // 70% expected realization
-            predictedRevenue: (shortageUnits * parseFloat(sku.avgSellingPrice?.toString() || '0')).toString(),
-            predictedHoldingCost: '0',
-            predictedOpportunityCost: profitOpportunity.toString(),
-            predictedRoi: '0',
-            profitabilityTier: profitOpportunity > 500 ? 'EXCELLENT' : profitOpportunity > 200 ? 'GOOD' : profitOpportunity > 50 ? 'MARGINAL' : 'UNPROFITABLE',
+            predictedNetProfit: predictedNetProfit.toFixed(2),
+            predictedRevenue: predictedRevenue.toFixed(2),
+            predictedHoldingCost: predictedHoldingCost.toFixed(2),
+            predictedOpportunityCost: predictedOpportunityCost.toFixed(2),
+            predictedRoi: predictedRoi.toFixed(2),
+            profitabilityTier: profitabilityTier,
             urgencyLevel: urgencyLevel,
             daysUntilStockout: daysUntilStockout,
-            stockoutRiskScore: Math.min(100, Math.max(0, 100 - daysOfSupply)).toString(),
+            stockoutRiskScore: Math.min(100, Math.max(0, 100 - daysOfSupply)).toFixed(2),
             actualNetProfit: null,
             actualRevenue: null,
             predictionError: null,

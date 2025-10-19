@@ -672,7 +672,7 @@ export const skuProfitAnalysis = pgTable("sku_profit_analysis", {
   predictedHoldingCost: numeric("predicted_holding_cost"),
   predictedOpportunityCost: numeric("predicted_opportunity_cost"),
   predictedRoi: numeric("predicted_roi"),
-  profitabilityTier: varchar("profitability_tier", { length: 20 }), // EXCELLENT/GOOD/MARGINAL/UNPROFITABLE
+  profitabilityTier: varchar("profitability_tier", { length: 20 }), // EXCELLENT/GOOD/MARGINAL/LOW/UNPROFITABLE
 
   // Urgency & risk
   urgencyLevel: varchar("urgency_level", { length: 20 }), // CRITICAL/LOW/MONITOR/GOOD/HEALTHY

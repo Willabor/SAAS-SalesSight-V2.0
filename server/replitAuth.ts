@@ -8,8 +8,14 @@ import memoize from "memoizee";
 import connectPg from "connect-pg-simple";
 import { storage } from "./storage";
 
-if (!process.env.REPLIT_DOMAINS) {
-  throw new Error("Environment variable REPLIT_DOMAINS not provided");
+// Auth provider toggle: 'replit' | 'oidc' | 'none'
+const AUTH_PROVIDER = (process.env.AUTH_PROVIDER || "replit").toLowerCase();
+
+// For 'replit' and 'oidc' providers we require domain configuration
+if (AUTH_PROVIDER !== "none") {
+  if (!process.env.REPLIT_DOMAINS) {
+    throw new Error("Environment variable REPLIT_DOMAINS not provided");
+  }
 }
 
 const getOidcConfig = memoize(
@@ -65,6 +71,26 @@ async function upsertUser(claims: any) {
 }
 
 export async function setupAuth(app: Express) {
+  if (AUTH_PROVIDER === "none") {
+    // No-auth mode for local/dev: inject a dev user and bypass sessions
+    app.use((req, _res, next) => {
+      if (!req.user) {
+        (req as any).user = {
+          claims: {
+            sub: "dev-user",
+            email: "dev@example.com",
+            first_name: "Dev",
+            last_name: "User",
+          },
+          // Long-lived session semantics for dev
+          expires_at: Math.floor(Date.now() / 1000) + 365 * 24 * 60 * 60,
+        } as any;
+      }
+      next();
+    });
+    return;
+  }
+
   app.set("trust proxy", 1);
   app.use(getSession());
   app.use(passport.initialize());
@@ -125,6 +151,10 @@ export async function setupAuth(app: Express) {
 }
 
 export const isAuthenticated: RequestHandler = async (req, res, next) => {
+  if (AUTH_PROVIDER === "none") {
+    // In no-auth mode, always allow
+    return next();
+  }
   const user = req.user as any;
 
   if (!req.isAuthenticated() || !user.expires_at) {

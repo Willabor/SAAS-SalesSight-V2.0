@@ -1,0 +1,157 @@
+{
+  "projectName": "SalesSight SAAS",
+  "indexedAt": "2025-01-15T12:00:00Z",
+  "structure": {
+    "backend": {
+      "path": "server/",
+      "entryPoint": "server/index.ts",
+      "keyFiles": {
+        "routes.ts": {
+          "lines": 3234,
+          "endpoints": 80,
+          "description": "All API endpoints - auth, uploads, analytics, ML integration"
+        },
+        "storage.ts": {
+          "lines": 4597,
+          "description": "Database abstraction layer (IStorage interface)",
+          "exports": ["storage", "IStorage"]
+        },
+        "db.ts": {
+          "lines": 16,
+          "description": "Drizzle ORM connection to Neon PostgreSQL"
+        },
+        "replitAuth.ts": {
+          "lines": 143,
+          "description": "Replit OIDC OAuth authentication setup"
+        },
+        "lib/receiving-metrics-calculator.ts": {
+          "lines": 362,
+          "description": "Receiving pattern analysis and lifecycle classification"
+        }
+      }
+    },
+    "frontend": {
+      "path": "client/src/",
+      "entryPoint": "client/src/main.tsx",
+      "router": "client/src/App.tsx",
+      "pages": {
+        "dashboard.tsx": "Main landing page with stats overview",
+        "item-list.tsx": "Inventory management (770 lines, filters, search)",
+        "sales-transactions.tsx": "Sales data management (871 lines)",
+        "sales-insights.tsx": "Sales analytics dashboard (518 lines)",
+        "receiving-history.tsx": "Voucher upload/management (974 lines)",
+        "receiving-dashboard.tsx": "Receiving metrics dashboard (1,325 lines)",
+        "receiving-metrics-settings.tsx": "Lifecycle rules config (1,151 lines)",
+        "vendor-configuration.tsx": "Vendor prepack setup (1,317 lines)",
+        "google-marketing.tsx": "ML-powered segmentation (2,434 lines)",
+        "profit-analysis-dashboard.tsx": "Profit optimizer UI (494 lines)",
+        "warehouse-analytics.tsx": "Warehouse distribution (9 lines)"
+      },
+      "lib": {
+        "api.ts": "API client with batch uploads (404 lines)",
+        "formatters.ts": "Excel formatting/export (855 lines)",
+        "excel-processor.ts": "Excel parsing (566 lines)",
+        "queryClient.ts": "React Query setup (63 lines)",
+        "uploadStateManager.ts": "Upload state machine (342 lines)"
+      }
+    },
+    "mlService": {
+      "path": "ml_service/",
+      "entryPoint": "ml_service/main.py",
+      "port": 8000,
+      "models": {
+        "transfer_predictor.py": "TabPFN transfer recommendations (254 lines)",
+        "segmentation_predictor.py": "Product lifecycle segmentation (576 lines)",
+        "prepack_optimizer.py": "Bin packing optimizer (579 lines)",
+        "profit_based_optimizer.py": "Profit maximization (673 lines)"
+      }
+    },
+    "database": {
+      "schema": "shared/schema.ts",
+      "orm": "Drizzle ORM",
+      "database": "Neon PostgreSQL (serverless)",
+      "tables": 27,
+      "keyTables": {
+        "item_list": "Inventory items (22 fields, 8 store locations)",
+        "sales_transactions": "Sales records",
+        "receiving_vouchers": "Receiving vouchers",
+        "receiving_lines": "Receiving line items",
+        "item_receiving_metrics": "Pre-calculated lifecycle analysis",
+        "sku_financial_data": "Per-SKU pricing/velocity (7,583 SKUs)",
+        "vendor_pricing": "Vendor cost data (5,037 combinations)",
+        "style_configurations": "Style-level prepack config",
+        "prepack_configurations": "Prepack definitions",
+        "ml_predictions": "ML prediction cache"
+      }
+    }
+  },
+  "commonImports": {
+    "@/": "client/src/",
+    "@shared/": "shared/",
+    "@assets/": "attached_assets/"
+  },
+  "keyFunctions": {
+    "backend": {
+      "registerRoutes": "server/routes.ts - Registers all API endpoints",
+      "storage.*": "server/storage.ts - All database operations",
+      "setupAuth": "server/replitAuth.ts - Authentication setup",
+      "calculateMetricsForStyle": "server/lib/receiving-metrics-calculator.ts"
+    },
+    "frontend": {
+      "uploadDataWithProgress": "client/src/lib/api.ts - Batch upload handler",
+      "parseExcelFile": "client/src/lib/excel-processor.ts - Excel parser",
+      "formatItemList": "client/src/lib/formatters.ts - Excel formatting",
+      "useAuth": "client/src/hooks/useAuth.ts - Auth hook"
+    },
+    "mlService": {
+      "predict_transfers": "ml_service/main.py - Transfer predictions endpoint",
+      "predict_product_segmentation": "ml_service/main.py - Segmentation endpoint",
+      "get_prepack_batch_recommendations": "ml_service/main.py - Prepack optimizer"
+    }
+  },
+  "dataFlows": {
+    "itemListUpload": [
+      "User uploads Excel",
+      "client/lib/excel-processor.ts (parseExcelFile)",
+      "client/lib/formatters.ts (formatItemList)",
+      "client/lib/api.ts (uploadDataWithProgress, 100/batch)",
+      "POST /api/upload/item-list",
+      "storage.upsertItemList",
+      "PostgreSQL item_list table",
+      "React Query cache invalidation"
+    ],
+    "mlTransferPrediction": [
+      "User requests transfers",
+      "GET /api/ml/predict-transfers",
+      "http://localhost:8000/api/ml/predict-transfers",
+      "TransferPredictor.predict_transfers",
+      "TabPFN model inference",
+      "Return ranked recommendations"
+    ],
+    "prepackOptimization": [
+      "User requests prepack recommendations",
+      "GET /api/prepack/batch-recommendations",
+      "http://localhost:8000/api/ml/prepack-batch-recommendations",
+      "get_style_inventory_needs_with_financials (queries sku_financial_data)",
+      "ProfitBasedPrepackOptimizer.optimize_color_aware",
+      "Calculate: net_profit, roi_pct, profitability_tier",
+      "Return profit-based recommendations"
+    ]
+  },
+  "techStack": {
+    "frontend": ["React 18", "TypeScript", "Vite", "Wouter", "TanStack Query", "shadcn/ui", "Tailwind CSS"],
+    "backend": ["Node.js", "Express", "TypeScript", "Drizzle ORM", "Zod"],
+    "mlService": ["Python", "FastAPI", "TabPFN", "scikit-learn", "pandas"],
+    "database": ["PostgreSQL", "Neon Serverless"]
+  },
+  "searchIndex": {
+    "authentication": ["server/replitAuth.ts", "client/src/hooks/useAuth.ts"],
+    "excel": ["client/src/lib/excel-processor.ts", "client/src/lib/formatters.ts"],
+    "api": ["server/routes.ts", "client/src/lib/api.ts"],
+    "database": ["server/storage.ts", "server/db.ts", "shared/schema.ts"],
+    "ml": ["ml_service/main.py", "ml_service/models/"],
+    "uploads": ["client/src/components/excel-formatter.tsx", "client/src/lib/uploadStateManager.ts"],
+    "receiving": ["server/lib/receiving-metrics-calculator.ts", "client/src/pages/receiving-dashboard.tsx"],
+    "prepack": ["ml_service/models/profit_based_optimizer.py", "client/src/pages/vendor-configuration.tsx"]
+  }
+}

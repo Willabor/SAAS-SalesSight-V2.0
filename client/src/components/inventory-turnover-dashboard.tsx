@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import { Alert } from "@/components/ui/alert";
 import {
   Select,
   SelectContent,
@@ -29,6 +30,7 @@ import {
 import {
   Package,
   AlertTriangle,
+  AlertCircle,
   TrendingDown,
   BarChart3,
   DollarSign,
@@ -36,6 +38,8 @@ import {
   ArrowRightLeft,
   ShoppingCart,
   Tag,
+  Warehouse,
+  Store,
 } from "lucide-react";
 import { exportToExcel, exportMultipleSheetsToExcel, formatDataForExport } from "@/lib/excel-export";
 import { InventorySettingsDialog } from "@/components/inventory-settings-dialog";
@@ -221,6 +225,9 @@ interface PrepackRecommendation {
   total_cost: number;
   color_breakdown: PrepackColorBreakdown[];
   urgency: string;
+  // NEW: Distribution plan from ML service (store_code -> size_description -> quantity)
+  distribution_plan?: Record<string, Record<string, number>>;
+  // Legacy format (if stored in database)
   distributionPlan?: {
     plan: {
       planId: string;
@@ -877,67 +884,257 @@ export default function InventoryTurnoverDashboard() {
       return;
     }
 
-    // Flatten the data: one row per color breakdown entry
-    const flattenedData = prepackRecommendations.flatMap(item => {
-      if (item.color_breakdown && item.color_breakdown.length > 0) {
-        return item.color_breakdown.map(color => ({
-          styleNumber: item.style_number,
-          itemName: item.item_name,
-          vendorName: item.vendor_name,
-          urgency: item.urgency,
-          daysOfSupply: item.days_of_supply.toFixed(1),
-          avgDailySales: item.avg_daily_sales.toFixed(2),
-          recommendation: item.recommendation,
-          color: color.color,
-          packName: color.pack_name,
-          boxes: color.boxes,
-          totalPieces: color.total_pieces,
-          costPerBox: color.cost_per_box,
-          colorTotalCost: color.total_cost,
-          styleTotalBoxes: item.total_boxes,
-          styleTotalCost: item.total_cost,
-        }));
-      } else {
-        // If no color breakdown, export one row with just the style info
-        return [{
-          styleNumber: item.style_number,
-          itemName: item.item_name,
-          vendorName: item.vendor_name,
-          urgency: item.urgency,
-          daysOfSupply: item.days_of_supply.toFixed(1),
-          avgDailySales: item.avg_daily_sales.toFixed(2),
-          recommendation: item.recommendation,
-          color: '',
-          packName: '',
-          boxes: '',
-          totalPieces: '',
-          costPerBox: '',
-          colorTotalCost: '',
-          styleTotalBoxes: item.total_boxes,
-          styleTotalCost: item.total_cost,
-        }];
+    // Group recommendations by vendor
+    const vendorGroups = prepackRecommendations.reduce((acc, item) => {
+      const vendor = item.vendor_name;
+      if (!acc[vendor]) {
+        acc[vendor] = [];
       }
+      acc[vendor].push(item);
+      return acc;
+    }, {} as Record<string, typeof prepackRecommendations>);
+
+    // Generate separate PO file for each vendor
+    Object.entries(vendorGroups).forEach(([vendorName, items]) => {
+      const sheets: Array<{ data: Record<string, any>[]; sheetName: string }> = [];
+
+      // ============================================================================
+      // SHEET 1: VENDOR PURCHASE ORDER
+      // ============================================================================
+      const currentDate = new Date().toLocaleDateString('en-US');
+      const expectedDelivery = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toLocaleDateString('en-US');
+      const poNumber = `PO-${vendorName.replace(/\s+/g, '')}-${new Date().toISOString().split('T')[0]}`;
+
+      // Calculate vendor totals
+      const vendorTotalStyles = items.length;
+      const vendorTotalBoxes = items.reduce((sum, item) => sum + item.total_boxes, 0);
+      const vendorTotalPieces = items.reduce((sum, item) => sum + (item.total_boxes * 12), 0); // Approximate
+      const vendorTotalCost = items.reduce((sum, item) => sum + item.total_cost, 0);
+
+      // Calculate profit metrics
+      const vendorTotalNetProfit = items.reduce((sum, item) => sum + (item.net_profit || 0), 0);
+      const vendorAvgROI = items.reduce((sum, item) => sum + (item.roi_pct || 0), 0) / items.length;
+      const vendorExpectedRevenue = items.reduce((sum, item) => sum + (item.profit_analysis?.expected_revenue || 0), 0);
+
+      // PO Header with profit metrics
+      const poHeader = [
+        { 'PURCHASE ORDER': '' },
+        { 'PURCHASE ORDER': `PO Number: ${poNumber}` },
+        { 'PURCHASE ORDER': `Date: ${currentDate}` },
+        { 'PURCHASE ORDER': `Vendor: ${vendorName}` },
+        { 'PURCHASE ORDER': 'Ship To: WAREHOUSE - [Your Address Here]' },
+        { 'PURCHASE ORDER': `Expected Delivery: ${expectedDelivery}` },
+        { 'PURCHASE ORDER': '' },
+        { 'PURCHASE ORDER': 'ORDER SUMMARY:' },
+        { 'PURCHASE ORDER': `Total Styles: ${vendorTotalStyles}` },
+        { 'PURCHASE ORDER': `Total Boxes: ${vendorTotalBoxes}` },
+        { 'PURCHASE ORDER': `Total Pieces: ${vendorTotalPieces}` },
+        { 'PURCHASE ORDER': `Total Order Value: $${vendorTotalCost.toFixed(2)}` },
+        { 'PURCHASE ORDER': '' },
+        { 'PURCHASE ORDER': 'PROFITABILITY ANALYSIS:' },
+        { 'PURCHASE ORDER': `Expected Revenue: $${vendorExpectedRevenue.toFixed(2)}` },
+        { 'PURCHASE ORDER': `Projected Net Profit: $${vendorTotalNetProfit.toFixed(2)}` },
+        { 'PURCHASE ORDER': `Average ROI: ${vendorAvgROI.toFixed(1)}%` },
+        { 'PURCHASE ORDER': `Profit Margin: ${vendorExpectedRevenue > 0 ? ((vendorTotalNetProfit / vendorExpectedRevenue) * 100).toFixed(1) : '0.0'}%` },
+        { 'PURCHASE ORDER': '' },
+        { 'PURCHASE ORDER': '────────────────────────────────────────────────────────' },
+        { 'PURCHASE ORDER': '' },
+      ];
+
+      // PO Line Items with profit analysis
+      let lineNumber = 1;
+      const poLineItems = items.flatMap(item => {
+        if (item.color_breakdown && item.color_breakdown.length > 0) {
+          return item.color_breakdown.map(color => ({
+            'Line': lineNumber++,
+            'Style Number': item.style_number,
+            'Item Name': item.item_name,
+            'Pack': color.pack_name,
+            'Color': color.color,
+            'Boxes': color.boxes,
+            'Pcs/Box': Math.round(color.total_pieces / color.boxes),
+            'Total Pcs': color.total_pieces,
+            'Cost/Box': `$${color.cost_per_box.toFixed(2)}`,
+            'Line Total': `$${color.total_cost.toFixed(2)}`,
+            'ROI %': item.roi_pct ? `${item.roi_pct.toFixed(1)}%` : 'N/A',
+            'Profit Tier': item.profitability_tier || 'N/A',
+            'Urgency': item.urgency,
+          }));
+        }
+        return [];
+      });
+
+      // PO Footer
+      const poFooter = [
+        { 'Line': '', 'Style Number': '', 'Item Name': '', 'Pack': '', 'Color': 'TOTAL', 'Boxes': vendorTotalBoxes, 'Pcs/Box': '', 'Total Pcs': vendorTotalPieces, 'Cost/Box': '', 'Line Total': `$${vendorTotalCost.toFixed(2)}`, 'ROI %': '', 'Profit Tier': '', 'Urgency': '' },
+        { 'Line': '', 'Style Number': '', 'Item Name': '', 'Pack': '', 'Color': '', 'Boxes': '', 'Pcs/Box': '', 'Total Pcs': '', 'Cost/Box': '', 'Line Total': '', 'ROI %': '', 'Profit Tier': '', 'Urgency': '' },
+        { 'Line': '', 'Style Number': 'Payment Terms:', 'Item Name': 'Net 30', 'Pack': '', 'Color': '', 'Boxes': '', 'Pcs/Box': '', 'Total Pcs': '', 'Cost/Box': '', 'Line Total': '', 'ROI %': '', 'Profit Tier': '', 'Urgency': '' },
+        { 'Line': '', 'Style Number': 'Shipping:', 'Item Name': 'Ground shipping to warehouse', 'Pack': '', 'Color': '', 'Boxes': '', 'Pcs/Box': '', 'Total Pcs': '', 'Cost/Box': '', 'Line Total': '', 'ROI %': '', 'Profit Tier': '', 'Urgency': '' },
+        { 'Line': '', 'Style Number': 'Special Notes:', 'Item Name': 'Please confirm receipt and expected ship date', 'Pack': '', 'Color': '', 'Boxes': '', 'Pcs/Box': '', 'Total Pcs': '', 'Cost/Box': '', 'Line Total': '', 'ROI %': '', 'Profit Tier': '', 'Urgency': '' },
+      ];
+
+      sheets.push({
+        data: [...poHeader, ...poLineItems, ...poFooter],
+        sheetName: 'Purchase Order'
+      });
+
+      // ============================================================================
+      // SHEET 2: WAREHOUSE DISTRIBUTION PLAN
+      // ============================================================================
+      const distributionHeader = [
+        { 'WAREHOUSE DISTRIBUTION PLAN': '' },
+        { 'WAREHOUSE DISTRIBUTION PLAN': `PO Reference: ${poNumber}` },
+        { 'WAREHOUSE DISTRIBUTION PLAN': `Generated: ${new Date().toLocaleString('en-US')}` },
+        { 'WAREHOUSE DISTRIBUTION PLAN': `Expected Receipt: ${expectedDelivery}` },
+        { 'WAREHOUSE DISTRIBUTION PLAN': '' },
+        { 'WAREHOUSE DISTRIBUTION PLAN': '────────────────────────────────────────────────────────' },
+        { 'WAREHOUSE DISTRIBUTION PLAN': '' },
+      ];
+
+      // Distribution details - sorted by Style → Store → Size for easy reading
+      const distributionDetails: any[] = [];
+      items.forEach(item => {
+        if (item.distribution_plan) {
+          Object.entries(item.distribution_plan).forEach(([storeCode, allocations]) => {
+            Object.entries(allocations).forEach(([size, quantity]) => {
+              distributionDetails.push({
+                'Style Number': item.style_number,
+                'Item Name': item.item_name,
+                'Store': storeCode,
+                'Size': size,
+                'Quantity': quantity,
+                'Priority': storeCode === 'WAREHOUSE' ? 'RESERVE' : (quantity > 10 ? 'HIGH' : 'MEDIUM'),
+                'Notes': storeCode === 'WAREHOUSE' ? 'Hold for future distribution' : 'Fill shortage / Replenishment',
+              });
+            });
+          });
+        }
+      });
+
+      // Sort by Style Number, then Store, then Size for logical grouping
+      distributionDetails.sort((a, b) => {
+        // First sort by style number
+        if (a['Style Number'] !== b['Style Number']) {
+          return a['Style Number'].localeCompare(b['Style Number']);
+        }
+        // Then by store code
+        if (a.Store !== b.Store) {
+          return a.Store.localeCompare(b.Store);
+        }
+        // Finally by size
+        return a.Size.localeCompare(b.Size);
+      });
+
+      // Store summary
+      const storeSummary: Record<string, { totalPieces: number; criticalItems: number; highItems: number }> = {};
+      distributionDetails.forEach(detail => {
+        if (!storeSummary[detail.Store]) {
+          storeSummary[detail.Store] = { totalPieces: 0, criticalItems: 0, highItems: 0 };
+        }
+        storeSummary[detail.Store].totalPieces += detail.Quantity;
+        if (detail.Priority === 'CRITICAL') storeSummary[detail.Store].criticalItems++;
+        if (detail.Priority === 'HIGH') storeSummary[detail.Store].highItems++;
+      });
+
+      const storeSummaryData = Object.entries(storeSummary).map(([store, stats]) => ({
+        'Store Code': store,
+        'Total Pieces': stats.totalPieces,
+        'Critical Items': stats.criticalItems,
+        'High Priority Items': stats.highItems,
+      }));
+
+      const distributionSeparator = [{ 'Store Code': '────────────────', 'Total Pieces': '', 'Critical Items': '', 'High Priority Items': '' }];
+
+      sheets.push({
+        data: [...distributionHeader, ...storeSummaryData, ...distributionSeparator, ...distributionDetails],
+        sheetName: 'Distribution Plan'
+      });
+
+      // ============================================================================
+      // SHEET 3: FINANCIAL SUMMARY
+      // ============================================================================
+      const financialHeader = [
+        { 'FINANCIAL SUMMARY': '' },
+        { 'FINANCIAL SUMMARY': `Vendor: ${vendorName}` },
+        { 'FINANCIAL SUMMARY': `PO Number: ${poNumber}` },
+        { 'FINANCIAL SUMMARY': '' },
+        { 'FINANCIAL SUMMARY': 'VENDOR ORDER SUMMARY:' },
+        { 'FINANCIAL SUMMARY': `Total Boxes: ${vendorTotalBoxes}` },
+        { 'FINANCIAL SUMMARY': `Total Pieces: ${vendorTotalPieces}` },
+        { 'FINANCIAL SUMMARY': `Total Cost: $${vendorTotalCost.toFixed(2)}` },
+        { 'FINANCIAL SUMMARY': `Avg Cost/Box: $${(vendorTotalCost / vendorTotalBoxes).toFixed(2)}` },
+        { 'FINANCIAL SUMMARY': `Avg Cost/Piece: $${(vendorTotalCost / vendorTotalPieces).toFixed(2)}` },
+        { 'FINANCIAL SUMMARY': '' },
+        { 'FINANCIAL SUMMARY': '────────────────────────────────────────────────────────' },
+        { 'FINANCIAL SUMMARY': '' },
+      ];
+
+      // Style-level financial breakdown with enhanced profit analysis
+      const styleFinancials = items.map(item => ({
+        'Style Number': item.style_number,
+        'Item Name': item.item_name,
+        'Colors': item.color_breakdown?.length || 0,
+        'Boxes': item.total_boxes,
+        'Pieces': item.color_breakdown?.reduce((sum, c) => sum + c.total_pieces, 0) || 0,
+        'Cost': `$${item.total_cost.toFixed(2)}`,
+        'Expected Revenue': item.profit_analysis?.expected_revenue ? `$${item.profit_analysis.expected_revenue.toFixed(2)}` : 'N/A',
+        'Net Profit': item.net_profit ? `$${item.net_profit.toFixed(2)}` : 'N/A',
+        'ROI %': item.roi_pct ? `${item.roi_pct.toFixed(1)}%` : 'N/A',
+        'Profitability': item.profitability_tier || 'N/A',
+        'Holding Cost': item.profit_analysis?.holding_cost ? `$${item.profit_analysis.holding_cost.toFixed(2)}` : 'N/A',
+        'Opportunity Cost': item.profit_analysis?.opportunity_cost ? `$${item.profit_analysis.opportunity_cost.toFixed(2)}` : 'N/A',
+        'Days of Supply': item.days_of_supply.toFixed(1),
+        'Urgency': item.urgency,
+      }));
+
+      // Calculate expected financial impact with comprehensive profit analysis
+      const avgROI = items.reduce((sum, item) => sum + (item.roi_pct || 0), 0) / items.length;
+      const expectedRevenue = items.reduce((sum, item) => {
+        const revenue = item.profit_analysis?.expected_revenue || 0;
+        return sum + revenue;
+      }, 0);
+      const netProfit = items.reduce((sum, item) => sum + (item.net_profit || 0), 0);
+      const totalHoldingCost = items.reduce((sum, item) => sum + (item.profit_analysis?.holding_cost || 0), 0);
+      const totalOpportunityCost = items.reduce((sum, item) => sum + (item.profit_analysis?.opportunity_cost || 0), 0);
+
+      // Count profitability tiers
+      const profitableTiers = items.reduce((acc, item) => {
+        const tier = item.profitability_tier || 'UNKNOWN';
+        acc[tier] = (acc[tier] || 0) + 1;
+        return acc;
+      }, {} as Record<string, number>);
+
+      const financialImpact = [
+        { 'Metric': '', 'Value': '' },
+        { 'Metric': 'EXPECTED FINANCIAL IMPACT:', 'Value': '' },
+        { 'Metric': 'Total Investment', 'Value': `$${vendorTotalCost.toFixed(2)}` },
+        { 'Metric': 'Expected Revenue', 'Value': `$${expectedRevenue.toFixed(2)}` },
+        { 'Metric': 'Net Profit Projection', 'Value': `$${netProfit.toFixed(2)}` },
+        { 'Metric': 'Average ROI', 'Value': `${avgROI.toFixed(1)}%` },
+        { 'Metric': 'Total Holding Cost', 'Value': `$${totalHoldingCost.toFixed(2)}` },
+        { 'Metric': 'Total Opportunity Cost', 'Value': `$${totalOpportunityCost.toFixed(2)}` },
+        { 'Metric': 'Profit Margin %', 'Value': expectedRevenue > 0 ? `${((netProfit / expectedRevenue) * 100).toFixed(1)}%` : 'N/A' },
+        { 'Metric': 'Days to Break Even', 'Value': items[0]?.days_of_supply ? Math.round(items[0].days_of_supply / 2).toString() : 'N/A' },
+        { 'Metric': '', 'Value': '' },
+        { 'Metric': 'PROFITABILITY BREAKDOWN:', 'Value': '' },
+        { 'Metric': 'HIGH PROFIT Items', 'Value': profitableTiers['HIGH_PROFIT'] || 0 },
+        { 'Metric': 'MODERATE PROFIT Items', 'Value': profitableTiers['MODERATE_PROFIT'] || 0 },
+        { 'Metric': 'LOW PROFIT Items', 'Value': profitableTiers['LOW_PROFIT'] || 0 },
+        { 'Metric': 'UNPROFITABLE Items', 'Value': profitableTiers['UNPROFITABLE'] || 0 },
+      ];
+
+      sheets.push({
+        data: [...financialHeader, ...styleFinancials, ...financialImpact],
+        sheetName: 'Financial Summary'
+      });
+
+      // Export the 3-sheet workbook for this vendor
+      exportMultipleSheetsToExcel(sheets, `PO-${vendorName.replace(/\s+/g, '')}`);
     });
 
-    const exportData = formatDataForExport(flattenedData, {
-      styleNumber: 'Style Number',
-      itemName: 'Item Name',
-      vendorName: 'Vendor',
-      urgency: 'Urgency',
-      daysOfSupply: 'Days of Supply',
-      avgDailySales: 'Avg Daily Sales',
-      color: 'Color',
-      packName: 'Pack Name',
-      boxes: 'Boxes to Order',
-      totalPieces: 'Total Pieces',
-      costPerBox: 'Cost per Box',
-      colorTotalCost: 'Color Total Cost',
-      styleTotalBoxes: 'Style Total Boxes',
-      styleTotalCost: 'Style Total Cost',
-      recommendation: 'Recommendation',
-    });
-
-    exportToExcel(exportData, 'prepack-restocking-recommendations', 'Prepack Recommendations');
+    // Show success message
+    const vendorCount = Object.keys(vendorGroups).length;
+    alert(`Successfully exported ${vendorCount} purchase order(s). Check your downloads folder.`);
   };
 
   const handleExportAll = () => {
@@ -2320,37 +2517,109 @@ export default function InventoryTurnoverDashboard() {
                           </div>
                         </div>
 
-                        {/* Network Level Distribution Plan */}
-                        <div className="mt-6 border-t pt-6">
-                          <NetworkLevelRestocking
-                            styleNumber={item.style_number}
-                            vendorName={item.vendor_name}
-                            mlRecommendation={{
-                              styleNumber: item.style_number,
-                              vendorName: item.vendor_name,
-                              recommendations: item.color_breakdown.map(color => ({
-                                packName: color.pack_name,
-                                color: color.color,
-                                boxes: color.boxes,
-                                pieces: color.total_pieces / color.boxes,
-                                cost: color.cost_per_box,
-                                totalCost: color.total_cost
-                              }))
-                            }}
-                            distributionPlan={item.distributionPlan ? {
-                              planId: item.distributionPlan.plan.planId,
-                              styleNumber: item.distributionPlan.plan.styleNumber,
-                              vendorName: item.distributionPlan.plan.vendorName,
-                              totalBoxes: item.distributionPlan.plan.totalBoxes,
-                              totalPieces: item.distributionPlan.plan.totalPieces,
-                              totalCost: parseFloat(item.distributionPlan.plan.totalCost),
-                              status: item.distributionPlan.plan.status,
-                              orderDate: item.distributionPlan.plan.orderDate,
-                              expectedArrivalDate: item.distributionPlan.plan.expectedArrivalDate,
-                              details: item.distributionPlan.details
-                            } : undefined}
-                          />
-                        </div>
+                        {/* Warehouse Distribution Plan */}
+                        {item.distribution_plan && (
+                          <div className="mt-6 border-t pt-6">
+                            <h4 className="font-semibold mb-4 flex items-center gap-2">
+                              <Warehouse className="w-4 h-4" />
+                              Warehouse Distribution Plan
+                            </h4>
+                            <p className="text-sm text-muted-foreground mb-4">
+                              After receiving at warehouse, distribute inventory to stores based on their specific needs:
+                            </p>
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                              {Object.entries(item.distribution_plan)
+                                .sort(([storeA], [storeB]) => {
+                                  // Sort WAREHOUSE last
+                                  if (storeA === 'WAREHOUSE') return 1;
+                                  if (storeB === 'WAREHOUSE') return -1;
+                                  return storeA.localeCompare(storeB);
+                                })
+                                .map(([storeCode, allocations]) => {
+                                  const totalPieces = Object.values(allocations).reduce((sum, qty) => sum + qty, 0);
+                                  const isWarehouse = storeCode === 'WAREHOUSE';
+
+                                  return (
+                                    <Card key={storeCode} className={isWarehouse ? 'border-orange-300' : ''}>
+                                      <CardHeader className="pb-3">
+                                        <CardTitle className="text-base flex items-center gap-2">
+                                          {isWarehouse ? (
+                                            <>
+                                              <Warehouse className="w-4 h-4 text-orange-600" />
+                                              <span className="text-orange-600">Warehouse Reserve</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Store className="w-4 h-4 text-blue-600" />
+                                              {storeCode}
+                                            </>
+                                          )}
+                                        </CardTitle>
+                                        <CardDescription>
+                                          {totalPieces} pieces
+                                          {isWarehouse && ' (held for future distribution)'}
+                                        </CardDescription>
+                                      </CardHeader>
+                                      <CardContent>
+                                        <div className="space-y-1 text-sm">
+                                          {Object.entries(allocations)
+                                            .sort(([sizeA], [sizeB]) => sizeA.localeCompare(sizeB))
+                                            .map(([size, qty]) => (
+                                              <div key={size} className="flex justify-between items-center">
+                                                <span className="text-muted-foreground">{size}</span>
+                                                <Badge variant="outline">{qty} pcs</Badge>
+                                              </div>
+                                            ))}
+                                        </div>
+                                      </CardContent>
+                                    </Card>
+                                  );
+                                })}
+                            </div>
+                            {item.distribution_plan.WAREHOUSE && (
+                              <Alert className="mt-4">
+                                <AlertCircle className="h-4 w-4" />
+                                <div className="text-sm">
+                                  <strong>Warehouse Strategy:</strong> Reserved inventory can be transferred to stores as demand patterns emerge, providing flexibility without store-level waste.
+                                </div>
+                              </Alert>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Network Level Distribution Plan (Legacy) */}
+                        {!item.distribution_plan && (
+                          <div className="mt-6 border-t pt-6">
+                            <NetworkLevelRestocking
+                              styleNumber={item.style_number}
+                              vendorName={item.vendor_name}
+                              mlRecommendation={{
+                                styleNumber: item.style_number,
+                                vendorName: item.vendor_name,
+                                recommendations: item.color_breakdown.map(color => ({
+                                  packName: color.pack_name,
+                                  color: color.color,
+                                  boxes: color.boxes,
+                                  pieces: color.total_pieces / color.boxes,
+                                  cost: color.cost_per_box,
+                                  totalCost: color.total_cost
+                                }))
+                              }}
+                              distributionPlan={item.distributionPlan ? {
+                                planId: item.distributionPlan.plan.planId,
+                                styleNumber: item.distributionPlan.plan.styleNumber,
+                                vendorName: item.distributionPlan.plan.vendorName,
+                                totalBoxes: item.distributionPlan.plan.totalBoxes,
+                                totalPieces: item.distributionPlan.plan.totalPieces,
+                                totalCost: parseFloat(item.distributionPlan.plan.totalCost),
+                                status: item.distributionPlan.plan.status,
+                                orderDate: item.distributionPlan.plan.orderDate,
+                                expectedArrivalDate: item.distributionPlan.plan.expectedArrivalDate,
+                                details: item.distributionPlan.details
+                              } : undefined}
+                            />
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

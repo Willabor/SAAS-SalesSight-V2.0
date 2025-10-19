@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+// Profit Analysis Dashboard with Trends, Vendor, and Color Analytics
 import {
   Card,
   CardContent,
@@ -36,22 +37,23 @@ import { Progress } from "@/components/ui/progress";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RefreshCw, TrendingUp, AlertTriangle, DollarSign, Package } from "lucide-react";
 import { formatCurrency, formatNumber } from "@/lib/formatters";
+import { AppHeader } from "@/components/app-header";
 
 interface ProfitOpportunity {
   sku: string;
-  style_number: string;
-  vendor_name: string;
+  styleNumber: string;
+  vendorName: string;
   color: string;
   size: string;
   inseam: string;
-  profit_opportunity: number;
-  urgency_level: "CRITICAL" | "LOW" | "MONITOR" | "GOOD" | "HEALTHY";
-  days_until_stockout: number;
-  current_inventory: number;
-  velocity_30d: number;
-  recommended_action: string;
-  predicted_net_profit: number | null;
-  profitability_tier: string | null;
+  profitOpportunity: string; // Numeric from DB comes as string
+  urgencyLevel: "CRITICAL" | "LOW" | "MONITOR" | "GOOD" | "HEALTHY";
+  daysUntilStockout: number;
+  currentInventory: number;
+  velocity30d: string; // Numeric from DB comes as string
+  recommendedAction: string;
+  predictedNetProfit: string | null; // Numeric from DB comes as string
+  profitabilityTier: string | null;
 }
 
 interface SummaryStats {
@@ -70,6 +72,32 @@ interface RecalculateStatus {
   opportunities_found?: number;
   total_opportunity?: number;
   error_message?: string;
+}
+
+interface TrendData {
+  analysis_date: string;
+  total_opportunity: number;
+  avg_roi: number;
+  sku_count: number;
+  critical_count: number;
+}
+
+interface VendorData {
+  vendor_name: string;
+  total_opportunity: number;
+  avg_roi: number;
+  sku_count: number;
+  critical_skus: number;
+  avg_margin: number;
+}
+
+interface ColorData {
+  color: string;
+  total_opportunity: number;
+  avg_roi: number;
+  sku_count: number;
+  critical_skus: number;
+  avg_velocity: number;
 }
 
 export default function ProfitAnalysisDashboard() {
@@ -110,6 +138,36 @@ export default function ProfitAnalysisDashboard() {
 
       const res = await fetch(`/api/profit-analysis/opportunities?${params}`);
       if (!res.ok) throw new Error("Failed to fetch opportunities");
+      return res.json();
+    },
+  });
+
+  // Fetch trends data
+  const { data: trendsData = [], isLoading: trendsLoading } = useQuery<TrendData[]>({
+    queryKey: ["profit-analysis-trends"],
+    queryFn: async () => {
+      const res = await fetch("/api/profit-analysis/trends");
+      if (!res.ok) throw new Error("Failed to fetch trends");
+      return res.json();
+    },
+  });
+
+  // Fetch vendor data
+  const { data: vendorData = [], isLoading: vendorLoading } = useQuery<VendorData[]>({
+    queryKey: ["profit-analysis-by-vendor"],
+    queryFn: async () => {
+      const res = await fetch("/api/profit-analysis/by-vendor");
+      if (!res.ok) throw new Error("Failed to fetch vendor data");
+      return res.json();
+    },
+  });
+
+  // Fetch color data
+  const { data: colorData = [], isLoading: colorLoading } = useQuery<ColorData[]>({
+    queryKey: ["profit-analysis-by-color"],
+    queryFn: async () => {
+      const res = await fetch("/api/profit-analysis/by-color");
+      if (!res.ok) throw new Error("Failed to fetch color data");
       return res.json();
     },
   });
@@ -177,11 +235,11 @@ export default function ProfitAnalysisDashboard() {
 
   const getUrgencyBadge = (urgency: string) => {
     const variants: Record<string, { variant: any; icon: string }> = {
-      CRITICAL: { variant: "destructive", icon: "🔴" },
-      LOW: { variant: "default", icon: "🟡" },
-      MONITOR: { variant: "secondary", icon: "🔵" },
-      GOOD: { variant: "outline", icon: "🟢" },
-      HEALTHY: { variant: "outline", icon: "⚪" },
+      CRITICAL: { variant: "destructive", icon: "ðŸ”´" },
+      LOW: { variant: "default", icon: "ðŸŸ¡" },
+      MONITOR: { variant: "secondary", icon: "ðŸ”µ" },
+      GOOD: { variant: "outline", icon: "ðŸŸ¢" },
+      HEALTHY: { variant: "outline", icon: "âšª" },
     };
 
     const config = variants[urgency] || variants.MONITOR;
@@ -203,9 +261,12 @@ export default function ProfitAnalysisDashboard() {
   };
 
   return (
-    <div className="container mx-auto p-6 space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+    <div className="min-h-screen bg-background">
+      <AppHeader />
+
+      <main className="container mx-auto p-6 space-y-6">
+        {/* Header */}
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
           <h1 className="text-3xl font-bold">Profit Analysis Dashboard</h1>
           <p className="text-sm text-gray-500 mt-1">
@@ -292,7 +353,7 @@ export default function ProfitAnalysisDashboard() {
             <div className="space-y-2">
               <div className="flex justify-between items-center">
                 <p className="text-sm font-medium">
-                  ⟳ Recalculating profit opportunities...
+                  âŸ³ Recalculating profit opportunities...
                 </p>
                 <p className="text-sm text-gray-600">
                   {recalcStatus.skus_processed} / {recalcStatus.total_skus} SKUs
@@ -311,7 +372,7 @@ export default function ProfitAnalysisDashboard() {
         <Card className="bg-green-50 border-green-200">
           <CardContent className="pt-6">
             <div className="flex items-start gap-3">
-              <div className="text-2xl">✓</div>
+              <div className="text-2xl">âœ“</div>
               <div className="flex-1">
                 <p className="font-medium text-green-900">Recalculation Complete!</p>
                 <p className="text-sm text-green-700 mt-1">
@@ -377,9 +438,9 @@ export default function ProfitAnalysisDashboard() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All levels</SelectItem>
-                  <SelectItem value="CRITICAL">🔴 Critical</SelectItem>
-                  <SelectItem value="LOW">🟡 Low</SelectItem>
-                  <SelectItem value="MONITOR">🔵 Monitor</SelectItem>
+                  <SelectItem value="CRITICAL">ðŸ”´ Critical</SelectItem>
+                  <SelectItem value="LOW">ðŸŸ¡ Low</SelectItem>
+                  <SelectItem value="MONITOR">ðŸ”µ Monitor</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -430,19 +491,19 @@ export default function ProfitAnalysisDashboard() {
                       {opportunities.map((opp) => (
                         <TableRow key={opp.sku} className="cursor-pointer hover:bg-gray-50">
                           <TableCell className="font-mono text-xs">{opp.sku}</TableCell>
-                          <TableCell className="font-medium">{opp.style_number}</TableCell>
+                          <TableCell className="font-medium">{opp.styleNumber}</TableCell>
                           <TableCell>{opp.color}</TableCell>
                           <TableCell className="whitespace-nowrap">
                             {opp.size}
                             {opp.inseam && ` X ${opp.inseam}`}
                           </TableCell>
                           <TableCell className="text-right font-bold">
-                            {formatCurrency(opp.profit_opportunity)}
+                            {formatCurrency(parseFloat(opp.profitOpportunity))}
                           </TableCell>
-                          <TableCell>{getUrgencyBadge(opp.urgency_level)}</TableCell>
-                          <TableCell className="text-right">{opp.days_until_stockout}</TableCell>
+                          <TableCell>{getUrgencyBadge(opp.urgencyLevel)}</TableCell>
+                          <TableCell className="text-right">{opp.daysUntilStockout}</TableCell>
                           <TableCell>
-                            <Badge variant="outline">{opp.recommended_action}</Badge>
+                            <Badge variant="outline">{opp.recommendedAction}</Badge>
                           </TableCell>
                         </TableRow>
                       ))}
@@ -458,12 +519,51 @@ export default function ProfitAnalysisDashboard() {
           <Card>
             <CardHeader>
               <CardTitle>Historical Trends</CardTitle>
-              <CardDescription>Coming soon: Track profit opportunities over time</CardDescription>
+              <CardDescription>Track profit opportunities over time</CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="text-center py-12 text-gray-500">
-                Historical trend analysis will be available once daily snapshots are collected.
-              </div>
+              {trendsLoading ? (
+                <div className="text-center py-8 text-gray-500">Loading trends...</div>
+              ) : trendsData.length === 0 ? (
+                <div className="text-center py-12 text-gray-500">
+                  No historical data available yet. Run the profit analysis recalculation to start tracking trends.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead className="text-right">Total Opportunity</TableHead>
+                        <TableHead className="text-right">Avg ROI</TableHead>
+                        <TableHead className="text-right">SKU Count</TableHead>
+                        <TableHead className="text-right">Critical SKUs</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {trendsData.map((trend) => (
+                        <TableRow key={trend.analysis_date}>
+                          <TableCell className="font-medium">
+                            {new Date(trend.analysis_date).toLocaleDateString()}
+                          </TableCell>
+                          <TableCell className="text-right font-bold">
+                            {formatCurrency(trend.total_opportunity)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <span className="text-green-600 font-semibold">
+                              {trend.avg_roi.toFixed(1)}%
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-right">{trend.sku_count}</TableCell>
+                          <TableCell className="text-right">
+                            <Badge variant="destructive">{trend.critical_count}</Badge>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -472,12 +572,57 @@ export default function ProfitAnalysisDashboard() {
           <Card>
             <CardHeader>
               <CardTitle>Analysis by Vendor</CardTitle>
-              <CardDescription>Coming soon: Profit opportunities grouped by vendor</CardDescription>
+              <CardDescription>Profit opportunities grouped by vendor</CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="text-center py-12 text-gray-500">
-                Vendor analysis view coming soon.
-              </div>
+              {vendorLoading ? (
+                <div className="text-center py-8 text-gray-500">Loading vendor analysis...</div>
+              ) : vendorData.length === 0 ? (
+                <div className="text-center py-12 text-gray-500">
+                  No vendor data available. Run profit analysis recalculation first.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Vendor</TableHead>
+                        <TableHead className="text-right">Total Opportunity</TableHead>
+                        <TableHead className="text-right">Avg ROI</TableHead>
+                        <TableHead className="text-right">Avg Margin</TableHead>
+                        <TableHead className="text-right">SKU Count</TableHead>
+                        <TableHead className="text-right">Critical SKUs</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {vendorData.map((vendor) => (
+                        <TableRow key={vendor.vendor_name} className="cursor-pointer hover:bg-gray-50">
+                          <TableCell className="font-medium">{vendor.vendor_name}</TableCell>
+                          <TableCell className="text-right font-bold">
+                            {formatCurrency(vendor.total_opportunity)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <span className={vendor.avg_roi >= 25 ? "text-green-600 font-semibold" : vendor.avg_roi >= 10 ? "text-blue-600" : "text-yellow-600"}>
+                              {vendor.avg_roi.toFixed(1)}%
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {vendor.avg_margin.toFixed(1)}%
+                          </TableCell>
+                          <TableCell className="text-right">{vendor.sku_count}</TableCell>
+                          <TableCell className="text-right">
+                            {vendor.critical_skus > 0 ? (
+                              <Badge variant="destructive">{vendor.critical_skus}</Badge>
+                            ) : (
+                              <span className="text-gray-400">0</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -486,12 +631,61 @@ export default function ProfitAnalysisDashboard() {
           <Card>
             <CardHeader>
               <CardTitle>Analysis by Color</CardTitle>
-              <CardDescription>Coming soon: Profit opportunities grouped by color</CardDescription>
+              <CardDescription>Profit opportunities grouped by color</CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="text-center py-12 text-gray-500">
-                Color analysis view coming soon.
-              </div>
+              {colorLoading ? (
+                <div className="text-center py-8 text-gray-500">Loading color analysis...</div>
+              ) : colorData.length === 0 ? (
+                <div className="text-center py-12 text-gray-500">
+                  No color data available. Run profit analysis recalculation first.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Color</TableHead>
+                        <TableHead className="text-right">Total Opportunity</TableHead>
+                        <TableHead className="text-right">Avg ROI</TableHead>
+                        <TableHead className="text-right">Avg Velocity</TableHead>
+                        <TableHead className="text-right">SKU Count</TableHead>
+                        <TableHead className="text-right">Critical SKUs</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {colorData.map((color) => (
+                        <TableRow key={color.color} className="cursor-pointer hover:bg-gray-50">
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium">{color.color}</span>
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right font-bold">
+                            {formatCurrency(color.total_opportunity)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <span className={color.avg_roi >= 25 ? "text-green-600 font-semibold" : color.avg_roi >= 10 ? "text-blue-600" : "text-yellow-600"}>
+                              {color.avg_roi.toFixed(1)}%
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {color.avg_velocity.toFixed(2)}/day
+                          </TableCell>
+                          <TableCell className="text-right">{color.sku_count}</TableCell>
+                          <TableCell className="text-right">
+                            {color.critical_skus > 0 ? (
+                              <Badge variant="destructive">{color.critical_skus}</Badge>
+                            ) : (
+                              <span className="text-gray-400">0</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -522,6 +716,7 @@ export default function ProfitAnalysisDashboard() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      </main>
     </div>
   );
 }

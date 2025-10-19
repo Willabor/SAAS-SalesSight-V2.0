@@ -56,7 +56,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
-      const user = await storage.getUser(userId);
+      let user = await storage.getUser(userId);
+
+      // Auto-create user if doesn't exist (important for no-auth mode)
+      if (!user) {
+        user = await storage.upsertUser({
+          id: userId,
+          email: req.user.claims.email || "dev@example.com",
+          name: `${req.user.claims.first_name || "Dev"} ${req.user.claims.last_name || "User"}`.trim(),
+        });
+      }
+
       res.json(user);
     } catch (error) {
       console.error("Error fetching user:", error);
@@ -69,8 +79,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.json({ status: "ok", message: "Server is running" });
   });
 
-  // Debug endpoint to check stock for specific style/color (public for quick debugging)
-  app.get("/api/debug/stock/:styleNumber", async (req, res) => {
+  // Debug endpoint to check stock for specific style/color (now gated behind auth)
+  app.get("/api/debug/stock/:styleNumber", isAuthenticated, async (req, res) => {
     try {
       const { styleNumber } = req.params;
       const { color } = req.query;
@@ -2645,6 +2655,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error fetching recalculation status:", error);
       res.status(500).json({ error: "Failed to fetch recalculation status" });
+    }
+  });
+
+  // Get profit analysis trends (historical data)
+  app.get("/api/profit-analysis/trends", isAuthenticated, async (req, res) => {
+    try {
+      const trends = await storage.getProfitAnalysisTrends();
+      res.json(trends);
+    } catch (error) {
+      console.error("Error fetching profit analysis trends:", error);
+      res.status(500).json({ error: "Failed to fetch profit analysis trends" });
+    }
+  });
+
+  // Get profit analysis grouped by vendor
+  app.get("/api/profit-analysis/by-vendor", isAuthenticated, async (req, res) => {
+    try {
+      const byVendor = await storage.getProfitAnalysisByVendor();
+      res.json(byVendor);
+    } catch (error) {
+      console.error("Error fetching profit analysis by vendor:", error);
+      res.status(500).json({ error: "Failed to fetch profit analysis by vendor" });
+    }
+  });
+
+  // Get profit analysis grouped by color
+  app.get("/api/profit-analysis/by-color", isAuthenticated, async (req, res) => {
+    try {
+      const byColor = await storage.getProfitAnalysisByColor();
+      res.json(byColor);
+    } catch (error) {
+      console.error("Error fetching profit analysis by color:", error);
+      res.status(500).json({ error: "Failed to fetch profit analysis by color" });
     }
   });
 
